@@ -14,6 +14,51 @@ const { randomArray, logger } = require("./utils");
 const { createStatistics } = require('./utils/statistics');
 const { setupFrontend } = require('./utils/frontend');
 
+// code start
+
+let osuToken = null;
+let osuTokenExpiry = 0;
+
+async function getOsuStat(username, stat = 'follower_count', mode = 'osu') {
+  const clientId = process.env.OSU_CLIENT_ID;
+  const clientSecret = process.env.OSU_CLIENT_SECRET;
+  if (!clientId || !clientSecret) return 0;
+
+  // 1. Get or refresh Client Credentials token
+  if (!osuToken || Date.now() >= osuTokenExpiry) {
+    const tokenRes = await fetch('https://ppy.sh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        client_id: Number(clientId),
+        client_secret: clientSecret,
+        grant_type: 'client_credentials',
+        scope: 'public',
+      }),
+    });
+    const tokenData = await tokenRes.json();
+    osuToken = tokenData.access_token;
+    osuTokenExpiry = Date.now() + (tokenData.expires_in - 60) * 1000;
+  }
+
+  // 2. Fetch user profile JSON from osu! API v2
+  const userRes = await fetch(`https://ppy.sh{encodeURIComponent(username)}/${mode}`, {
+    headers: { Authorization: `Bearer ${osuToken}`, Accept: 'application/json' },
+  });
+  const user = await userRes.json();
+
+  // Supported stats: 'follower_count', 'play_count', 'pp', 'global_rank', 'level'
+  if (stat === 'follower_count') return user.follower_count ?? 0;
+  if (stat === 'play_count') return user.statistics?.play_count ?? 0;
+  if (stat === 'pp') return Math.round(user.statistics?.pp ?? 0);
+  if (stat === 'global_rank') return user.statistics?.global_rank ?? 0;
+  if (stat === 'level') return user.statistics?.level?.current ?? 0;
+  return 0;
+}
+
+
+// code end
+
 const app = express();
 const listener = createServer(app);
 const frontend = express.Router();
@@ -119,6 +164,14 @@ app.get(["/@:name", "/get/@:name"],
     if (theme === "random") {
       theme = randomArray(Object.keys(themeList));
     }
+
+    if (name.startsWith('osu-')) {
+      const osuUsername = name.slice(4);
+      const stat = req.query.stat || 'follower_count';
+      const mode = req.query.mode || 'osu';
+      data.num = await getOsuStat(osuUsername, stat, mode);
+    }
+
 
     // Send the generated SVG as the result
     const renderSvg = getCountImage({
