@@ -126,6 +126,7 @@ app.get('/api/stats/series/:name', ZodValid({ params: nameParams }), asyncRoute(
   res.json(await statistics.series(req.params.name));
 }));
 
+// code 2 start
 // get the image
 app.get(["/@:name", "/get/@:name"],
   ZodValid({
@@ -171,6 +172,8 @@ app.get(["/@:name", "/get/@:name"],
       const mode = req.query.mode || 'osu';
       data.num = await getOsuStat(osuUsername, stat, mode);
     }
+
+    // code 2 end
 
 
     // Send the generated SVG as the result
