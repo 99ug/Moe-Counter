@@ -276,12 +276,21 @@ app.get(["/@:name", "/get/@:name"],
     res.locals.counted = isTrackable && !fromCache && !isBot;
     res.send(renderSvg);
 
-    logger.info(
-      `[counter] name=${name} num=${data.num} counted=${res.locals.counted} fromCache=${fromCache} isBot=${isBot} method=${req.method}`,
-      `ip=${req.headers['x-forwarded-for'] || req.socket?.remoteAddress || null}`,
-      `country=${req.get('CF-IPCountry') || null}`,
-      `lang=${req.get('Accept-Language') || null}`,
-      `ref=${req.get('Referer') || null}`,
+    // logger.info(
+    //   `[counter] name=${name} num=${data.num} counted=${res.locals.counted} fromCache=${fromCache} isBot=${isBot} method=${req.method}`,
+    //   `ip=${req.headers['x-forwarded-for'] || req.socket?.remoteAddress || null}`,
+    //   `country=${req.get('CF-IPCountry') || null}`,
+    //   `lang=${req.get('Accept-Language') || null}`,
+    //   `ref=${req.get('Referer') || null}`,
+    //   `ua=${req.get('User-Agent') || null}`
+    // );
+
+    console.log(
+      `[counter] name=${name} num=${data.num} counted=${res.locals.counted} fromCache=${fromCache} isBot=${isBot} method=${req.method} ` +
+      `ip=${req.headers['x-forwarded-for'] || req.socket?.remoteAddress || null} ` +
+      `country=${req.get('CF-IPCountry') || null} ` +
+      `lang=${req.get('Accept-Language') || null} ` +
+      `ref=${req.get('Referer') || null} ` +
       `ua=${req.get('User-Agent') || null}`
     );
   })
@@ -320,7 +329,7 @@ app.get("/record/@:name", ZodValid({ params: nameParams }), collectStatistics, a
   res.locals.counted = isTrackable && !fromCache && !isBot;
   res.json(data);
 
-  logger.info(
+  console.log(
     `[record] name=${name} num=${data.num} counted=${res.locals.counted} fromCache=${fromCache} isBot=${isBot} method=${req.method}`,
     `ip=${req.headers['x-forwarded-for'] || req.socket?.remoteAddress || null}`,
     `country=${req.get('CF-IPCountry') || null}`,
