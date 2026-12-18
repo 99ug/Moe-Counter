@@ -20,7 +20,9 @@ const parsedCacheSeconds = Number(process.env.COUNTER_CACHE_SECONDS ?? 300);
 const COUNTER_CACHE_MS = Number.isFinite(parsedCacheSeconds) && parsedCacheSeconds > 0
   ? parsedCacheSeconds * 1000
   : 0;
+
 const counterCache = new Map();
+const lastKnownCounts = new Map();
 
 function getCachedCount(key) {
   if (COUNTER_CACHE_MS <= 0) return null;
@@ -34,6 +36,12 @@ function getCachedCount(key) {
 }
 
 function setCachedCount(key, num) {
+  if (lastKnownCounts.size >= 10000 && !lastKnownCounts.has(key)) {
+    const oldestKey = lastKnownCounts.keys().next().value;
+    if (oldestKey !== undefined) lastKnownCounts.delete(oldestKey);
+  }
+  lastKnownCounts.set(key, num);
+
   if (COUNTER_CACHE_MS <= 0) return;
   if (counterCache.size >= 10000) {
     const now = Date.now();
@@ -46,6 +54,16 @@ function setCachedCount(key, num) {
     }
   }
   counterCache.set(key, { num, expiresAt: Date.now() + COUNTER_CACHE_MS });
+}
+
+// Bot / crawler / previewer detection (does NOT block empty Referer or empty Accept-Language,
+// because osu!'s image proxy omits those headers).
+const BOT_UA_REGEX = /(bot|crawler|spider|slurp|mediapartners|headless|phantomjs|selenium|playwright|puppeteer|lighthouse|pagespeed|uptimerobot|pingdom|statuscake|datadog|newrelic|curl\/|wget\/|python-requests|python-urllib|aiohttp|httpx|scrapy|discordbot|twitterbot|facebookexternalhit|slackbot|telegrambot|whatsapp|linkedinbot|embedly|vkshare|w3c_validator)/i;
+
+function isBotRequest(req) {
+  if (req.method === 'HEAD') return true;
+  const ua = req.get('User-Agent') || '';
+  return BOT_UA_REGEX.test(ua);
 }
 
 // osu! API v2 integration
@@ -127,6 +145,12 @@ app.use(frontend);
 app.use(express.static(path.join(__dirname, 'assets')));
 app.set("view engine", "pug");
 
+// Tell search engine crawlers not to hit counter endpoints
+app.get('/robots.txt', (req, res) => {
+  res.type('text/plain');
+  res.send("User-agent: *\nDisallow: /@\nDisallow: /get/\nDisallow: /record/\nDisallow: /view/\n");
+});
+
 app.get(['/', '/rank'], (req, res) => {
   const page = req.path === '/rank' ? 'rank' : 'home';
   const site = process.env.APP_SITE || `${req.protocol}://${req.get('host')}`;
@@ -138,7 +162,6 @@ app.get(['/', '/rank'], (req, res) => {
     ga_id,
     themeCount: themes.length,
     page,
-    // Theme names and groups go to the front end; images are rendered on demand by /@:name
     globalData: JSON.stringify({ site, page, groups: themeGroups, themes }).replace(/</g, '\\u003c'),
   });
 });
@@ -210,16 +233,23 @@ app.get(["/@:name", "/get/@:name"],
 
     const isOsu = name.startsWith('osu-');
     const isTrackable = name !== 'demo' && Number(num) === 0;
+    const isBot = isBotRequest(req);
     const cacheKey = isOsu ? `${name}:${stat}:${mode}` : name;
 
     let data;
     let fromCache = false;
 
     if (isTrackable) {
-      const cachedNum = getCachedCount(cacheKey);
-      if (cachedNum !== null) {
-        data = { name, num: cachedNum };
+      if (isBot) {
+        const safeNum = getCachedCount(cacheKey) ?? lastKnownCounts.get(cacheKey) ?? 0;
+        data = { name, num: safeNum };
         fromCache = true;
+      } else {
+        const cachedNum = getCachedCount(cacheKey);
+        if (cachedNum !== null) {
+          data = { name, num: cachedNum };
+          fromCache = true;
+        }
       }
     }
 
@@ -243,15 +273,16 @@ app.get(["/@:name", "/get/@:name"],
       ...rest
     });
 
-    res.locals.counted = isTrackable && !fromCache;
+    res.locals.counted = isTrackable && !fromCache && !isBot;
     res.send(renderSvg);
 
-    logger.debug(
-      data,
-      { theme, ...req.query, fromCache },
-      `ip: ${req.headers['x-forwarded-for'] || req.connection.remoteAddress}`,
-      `ref: ${req.get("Referrer") || null}`,
-      `ua: ${req.get("User-Agent") || null}`
+    logger.info(
+      `[counter] name=${name} num=${data.num} counted=${res.locals.counted} fromCache=${fromCache} isBot=${isBot} method=${req.method}`,
+      `ip=${req.headers['x-forwarded-for'] || req.socket?.remoteAddress || null}`,
+      `country=${req.get('CF-IPCountry') || null}`,
+      `lang=${req.get('Accept-Language') || null}`,
+      `ref=${req.get('Referer') || null}`,
+      `ua=${req.get('User-Agent') || null}`
     );
   })
 );
@@ -260,15 +291,22 @@ app.get(["/@:name", "/get/@:name"],
 app.get("/record/@:name", ZodValid({ params: nameParams }), collectStatistics, asyncRoute(async (req, res) => {
   const { name } = req.params;
   const isTrackable = name !== 'demo';
+  const isBot = isBotRequest(req);
 
   let data;
   let fromCache = false;
 
   if (isTrackable) {
-    const cachedNum = getCachedCount(name);
-    if (cachedNum !== null) {
-      data = { name, num: cachedNum };
+    if (isBot) {
+      const safeNum = getCachedCount(name) ?? lastKnownCounts.get(name) ?? 0;
+      data = { name, num: safeNum };
       fromCache = true;
+    } else {
+      const cachedNum = getCachedCount(name);
+      if (cachedNum !== null) {
+        data = { name, num: cachedNum };
+        fromCache = true;
+      }
     }
   }
 
@@ -279,8 +317,17 @@ app.get("/record/@:name", ZodValid({ params: nameParams }), collectStatistics, a
     }
   }
 
-  res.locals.counted = isTrackable && !fromCache;
+  res.locals.counted = isTrackable && !fromCache && !isBot;
   res.json(data);
+
+  logger.info(
+    `[record] name=${name} num=${data.num} counted=${res.locals.counted} fromCache=${fromCache} isBot=${isBot} method=${req.method}`,
+    `ip=${req.headers['x-forwarded-for'] || req.socket?.remoteAddress || null}`,
+    `country=${req.get('CF-IPCountry') || null}`,
+    `lang=${req.get('Accept-Language') || null}`,
+    `ref=${req.get('Referer') || null}`,
+    `ua=${req.get('User-Agent') || null}`
+  );
 }));
 
 app.get('/api/rank', ZodValid({ query: z.object({ sort: z.enum(['rpm', 'total', '24h']).default('rpm') }) }), asyncRoute(async (req, res) => {
